@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -19,3 +20,13 @@ class AutoFlightQuerySettingsOut(BaseModel):
     scheduler_interval_seconds: int
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+class ForcedWaybillScanOut(BaseModel):
+    status: Literal["queued", "running", "completed", "failed"] = "queued"
+    total: int | None = None
+    successful: int = 0
+    partial: int = 0
+    failed: int = 0
+    skipped: int = 0
+    error: str | None = None

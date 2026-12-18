@@ -23,7 +23,7 @@ class GeneralAdapter:
     carrier_code = "UNKNOWN"
     query_method = CarrierQueryMethod.PROTOCOL
 
-    async def query(self, waybill_no: str) -> CarrierQueryResult:
+    async def query(self, waybill_no: str, *, force_refresh: bool = False) -> CarrierQueryResult:
         if not validate_waybill_no(waybill_no):
             return self._failed(
                 "invalid_waybill_no",
@@ -37,7 +37,8 @@ class GeneralAdapter:
             return self._failed("invalid_waybill_no", str(exc))
 
         try:
-            raw = await asyncio.to_thread(query_fiftyone_tracking_aircargo, query_awb)
+            options = {"force_refresh": True} if force_refresh else {}
+            raw = await asyncio.to_thread(query_fiftyone_tracking_aircargo, query_awb, **options)
         except FiftyOneTrackingAircargoError as exc:
             error_code = "network_error" if exc.status is None else f"http_{exc.status}"
             return self._failed(error_code, str(exc))

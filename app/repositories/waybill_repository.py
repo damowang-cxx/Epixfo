@@ -24,6 +24,12 @@ from app.models.enums import AlertLevel, WaybillLifecycleStatus
 from app.schemas.waybill import WaybillSort
 
 
+MONITORED_WAYBILL_FILTER = (
+    AirWaybill.monitor_enabled.is_(True)
+    & AirWaybill.lifecycle_status.notin_((WaybillLifecycleStatus.PICKED_UP, WaybillLifecycleStatus.VOIDED))
+)
+
+
 class WaybillRepository:
     def __init__(self, db: Session):
         self.db = db
@@ -127,20 +133,28 @@ class WaybillRepository:
         return list(
             self.db.scalars(
                 self.base_query()
-                .where(
-                    AirWaybill.monitor_enabled.is_(True),
-                    AirWaybill.next_query_at <= now,
-                    AirWaybill.lifecycle_status.notin_(
-                        [
-                            WaybillLifecycleStatus.PICKED_UP,
-                            WaybillLifecycleStatus.VOIDED,
-                        ]
-                    ),
-                )
+                .where(MONITORED_WAYBILL_FILTER, AirWaybill.next_query_at <= now)
                 .order_by(AirWaybill.next_query_at.asc(), AirWaybill.id.asc())
                 .limit(limit)
             )
         )
+
+    def monitored_waybill_ids(self) -> list[int]:
+        return list(self.db.scalars(select(AirWaybill.id).where(MONITORED_WAYBILL_FILTER).order_by(AirWaybill.id)))
+
+    def get_monitored(self, waybill_id: int) -> AirWaybill | None:
+        return self.db.scalar(
+            select(AirWaybill)
+            .options(selectinload(AirWaybill.plan))
+            .where(MONITORED_WAYBILL_FILTER, AirWaybill.id == waybill_id)
+        )
+
+    def lock_monitored(self, waybill_id: int, waybill_no: str) -> bool:
+        return self.db.scalar(
+            select(AirWaybill.id)
+            .where(MONITORED_WAYBILL_FILTER, AirWaybill.id == waybill_id, AirWaybill.waybill_no == waybill_no)
+            .with_for_update(key_share=True)
+        ) is not None
 
     def replace_official_info(self, waybill_id: int, official_info: WaybillOfficialInfo) -> None:
         self.db.query(WaybillOfficialInfo).filter(WaybillOfficialInfo.waybill_id == waybill_id).delete()

@@ -87,6 +87,18 @@ def test_query_stale_cache_returns_partial_success(monkeypatch: pytest.MonkeyPat
     assert result.raw_response is not None
 
 
+def test_forced_query_requests_live_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_query(awb: str, *, force_refresh: bool):
+        assert force_refresh is True
+        return _load_sample()
+
+    monkeypatch.setattr(general_adapter_module, "query_fiftyone_tracking_aircargo", fake_query)
+
+    result = _run(GeneralAdapter().query("784-83633734", force_refresh=True))
+
+    assert result.status == QueryStatus.SUCCESS
+
+
 def test_query_maps_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_query(awb: str):
         raise FiftyOneTrackingAircargoError("HTTP 503", status=503)

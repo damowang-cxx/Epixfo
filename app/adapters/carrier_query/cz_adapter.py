@@ -22,7 +22,7 @@ class CZAdapter:
     carrier_code = "CZ"
     query_method = CarrierQueryMethod.HYBRID
 
-    async def query(self, waybill_no: str) -> CarrierQueryResult:
+    async def query(self, waybill_no: str, *, force_refresh: bool = False) -> CarrierQueryResult:
         if not validate_waybill_no(waybill_no):
             return self._failed(
                 error_code="invalid_waybill_no",
@@ -40,6 +40,7 @@ class CZAdapter:
         prefix, serial = match.group(1), match.group(2)
 
         try:
+            # This provider always fetches fresh tracking data.
             raw = await asyncio.to_thread(query_awb, prefix, serial)
         except AwbNotFound as exc:
             return self._failed("awb_not_found", str(exc))

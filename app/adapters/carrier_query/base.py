@@ -21,5 +21,5 @@ class CarrierQueryAdapter(Protocol):
     carrier_code: str
     query_method: CarrierQueryMethod
 
-    async def query(self, waybill_no: str) -> CarrierQueryResult:
+    async def query(self, waybill_no: str, *, force_refresh: bool = False) -> CarrierQueryResult:
         ...

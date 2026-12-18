@@ -63,6 +63,18 @@ def test_query_accepts_unformatted_waybill_no(monkeypatch: pytest.MonkeyPatch) -
     assert captured["awb"] == "17628780780"
 
 
+def test_forced_query_bypasses_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_query(awb: str, *, force_refresh: bool):
+        assert force_refresh is True
+        return _load_sample()
+
+    monkeypatch.setattr(ek_adapter_module, "query_emirates_skycargo", fake_query)
+
+    result = _run(EKAdapter().query("176-28780780", force_refresh=True))
+
+    assert result.status == QueryStatus.SUCCESS
+
+
 def test_query_not_found_returns_failed_with_raw_response(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_query(awb: str):
         raw = _load_sample()

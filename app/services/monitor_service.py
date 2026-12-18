@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from app.core.platform_patch import patch_platform_wmi
 
@@ -25,6 +27,7 @@ from app.parsers.base import ParsedCarrierData
 from app.parsers.registry import parser_registry
 from app.repositories.carrier_repository import CarrierRepository
 from app.repositories.waybill_repository import WaybillRepository
+from app.schemas.monitor import ForcedWaybillScanOut
 from app.services.alert_service import AlertService
 from app.services.auto_flight_query_settings_service import AutoFlightQuerySettingsService
 from app.services.lifecycle_service import LIFECYCLE_PRIORITY, LifecycleService
@@ -34,6 +37,10 @@ from app.utils.waybill_utils import event_hash, normalize_waybill_no, validate_w
 
 logger = logging.getLogger(__name__)
 LIFECYCLE_EVENT_TYPES = {event_type for event_type, _ in LIFECYCLE_PRIORITY}
+
+
+class _WaybillNoLongerMonitored(Exception):
+    pass
 
 
 @dataclass
@@ -57,11 +64,19 @@ class MonitorService:
         self.lifecycle = LifecycleService(db)
         self.auto_settings = AutoFlightQuerySettingsService(db)
 
-    async def trigger_query(self, waybill: AirWaybill) -> WaybillQuerySnapshot:
+    async def trigger_query(
+        self, waybill: AirWaybill, *, monitored_only: bool = False, force_refresh: bool = False
+    ) -> WaybillQuerySnapshot:
         auto_settings = self._auto_settings()
-        final_attempt = await self._run_query_plan(waybill, self._query_plan(waybill, auto_settings))
+        final_attempt = await self._run_query_plan(
+            waybill,
+            self._query_plan(waybill, auto_settings),
+            monitored_only=monitored_only,
+            force_refresh=force_refresh,
+        )
 
         if final_attempt.snapshot.query_status == QueryStatus.FAILED:
+            self._lock_if_monitored(waybill, monitored_only)
             if final_attempt.snapshot.error_code == "persist_failed":
                 self.alerts.create_or_update_active(
                     waybill,
@@ -99,11 +114,13 @@ class MonitorService:
             codes.extend(code for code in self._general_adapter_codes() if code != primary_adapter_code)
         return codes
 
-    async def _run_query_plan(self, waybill: AirWaybill, adapter_codes: list[str]) -> _QueryAttempt:
+    async def _run_query_plan(
+        self, waybill: AirWaybill, adapter_codes: list[str], *, monitored_only: bool, force_refresh: bool
+    ) -> _QueryAttempt:
         attempts: list[_QueryAttempt] = []
         partial_attempts: list[_QueryAttempt] = []
         for adapter_code in adapter_codes:
-            attempt = await self._query_with_adapter(waybill, adapter_code)
+            attempt = await self._query_with_adapter(waybill, adapter_code, force_refresh=force_refresh)
             attempts.append(attempt)
             if attempt.parsed is None:
                 continue
@@ -115,11 +132,11 @@ class MonitorService:
                 partial_attempts.append(attempt)
             elif attempt.snapshot.error_code == "stale_cache":
                 partial_attempts.append(attempt)
-            elif self._apply_query_attempt(waybill, attempt):
+            elif self._apply_query_attempt(waybill, attempt, monitored_only=monitored_only):
                 return attempt
 
         for attempt in partial_attempts:
-            if self._apply_query_attempt(waybill, attempt):
+            if self._apply_query_attempt(waybill, attempt, monitored_only=monitored_only):
                 return attempt
         if attempts:
             return next(
@@ -133,22 +150,29 @@ class MonitorService:
             error_message="No enabled general carrier adapters were available.",
         )
 
-    def _apply_query_attempt(self, waybill: AirWaybill, attempt: _QueryAttempt) -> bool:
+    def _apply_query_attempt(self, waybill: AirWaybill, attempt: _QueryAttempt, *, monitored_only: bool) -> bool:
         if attempt.parsed is None:
             return False
         try:
             with self.db.begin_nested():
+                self._lock_if_monitored(waybill, monitored_only)
                 self._persist_parsed(waybill, attempt.snapshot.id, attempt.parsed)
                 self.db.flush()
                 if attempt.has_lifecycle_event:
                     self.lifecycle.update_waybill_lifecycle(waybill)
                 self.alerts.check_after_parse(waybill)
+        except _WaybillNoLongerMonitored:
+            raise
         except Exception as exc:
             attempt.snapshot.query_status = QueryStatus.FAILED
             attempt.snapshot.error_code = "persist_failed"
             attempt.snapshot.error_message = str(exc)
             return False
         return True
+
+    def _lock_if_monitored(self, waybill: AirWaybill, monitored_only: bool) -> None:
+        if monitored_only and not self.waybills.lock_monitored(waybill.id, waybill.waybill_no):
+            raise _WaybillNoLongerMonitored
 
     def _general_adapter_codes(self) -> list[str]:
         if hasattr(self.carriers, "list_general_query_adapters"):
@@ -167,7 +191,9 @@ class MonitorService:
             return CarrierAdapterType.GENERAL.value
         return CarrierAdapterType.DEDICATED.value if registry.get(adapter_code) is not None else None
 
-    async def _query_with_adapter(self, waybill: AirWaybill, adapter_code: str) -> _QueryAttempt:
+    async def _query_with_adapter(
+        self, waybill: AirWaybill, adapter_code: str, *, force_refresh: bool
+    ) -> _QueryAttempt:
         adapter = registry.get(adapter_code)
         if adapter is None:
             return self._record_adapter_not_found(
@@ -179,7 +205,8 @@ class MonitorService:
 
         started_at = utc_now()
         try:
-            result = await adapter.query(waybill.waybill_no)
+            options = {"force_refresh": True} if force_refresh else {}
+            result = await adapter.query(waybill.waybill_no, **options)
         except Exception as exc:
             result = CarrierQueryResult(
                 status=QueryStatus.FAILED,
@@ -378,17 +405,49 @@ class MonitorService:
             interval_hours=self._auto_settings().query_interval_hours,
         )
 
-    async def run_due_waybills(self, limit: int | None = None) -> int:
+    async def run_due_waybills(
+        self, limit: int | None = None, *, should_stop: Callable[[], bool] | None = None
+    ) -> int:
         scan_limit = limit if limit is not None else self._auto_settings().scan_limit
         due = self.waybills.due_waybills(utc_now(), scan_limit)
         processed = 0
         for waybill in due:
-            waybill_id = waybill.id
-            try:
-                await self.trigger_query(waybill)
-            except Exception:
-                self.db.rollback()
-                logger.exception("Waybill %s query could not be completed", waybill_id)
-            else:
+            if should_stop is not None and should_stop():
+                break
+            if await self._run_single_scan_query(waybill) not in (None, "skipped"):
                 processed += 1
         return processed
+
+    async def force_query_monitored_waybills(self, progress: ForcedWaybillScanOut) -> None:
+        waybill_ids = self.waybills.monitored_waybill_ids()
+        progress.total = len(waybill_ids)
+
+        for waybill_id in waybill_ids:
+            waybill = self.waybills.get_monitored(waybill_id)
+            if waybill is None:
+                progress.skipped += 1
+                continue
+            result = await self._run_single_scan_query(waybill, force_refresh=True)
+            if result == "skipped":
+                progress.skipped += 1
+            elif result == QueryStatus.SUCCESS:
+                progress.successful += 1
+            elif result == QueryStatus.PARTIAL_SUCCESS:
+                progress.partial += 1
+            else:
+                progress.failed += 1
+
+    async def _run_single_scan_query(
+        self, waybill: AirWaybill, *, force_refresh: bool = False
+    ) -> QueryStatus | Literal["skipped"] | None:
+        waybill_id = waybill.id
+        try:
+            snapshot = await self.trigger_query(waybill, monitored_only=True, force_refresh=force_refresh)
+            return snapshot.query_status
+        except _WaybillNoLongerMonitored:
+            self.db.rollback()
+            return "skipped"
+        except Exception:
+            self.db.rollback()
+            logger.exception("Waybill %s query could not be completed", waybill_id)
+            return None
