@@ -684,6 +684,7 @@ export interface ConsigneeContact {
   id: number;
   consignee_id: number;
   name: string;
+  destination_port?: string | null;
   address?: string | null;
   email?: string | null;
   phone?: string | null;

@@ -47,7 +47,12 @@ class GeneralAdapter:
             logger.exception("unexpected error querying general adapter %s", waybill_no)
             return self._failed("unknown_error", f"{type(exc).__name__}: {exc}")
 
-        if not raw.get("found"):
+        orders = raw.get("orders") or []
+        has_order = any(
+            str((order.get("status") or {}).get("code") or "").strip().casefold() != "notfound"
+            for order in orders
+        )
+        if not raw.get("found") or not has_order:
             return CarrierQueryResult(
                 status=QueryStatus.FAILED,
                 carrier_code=self.carrier_code,

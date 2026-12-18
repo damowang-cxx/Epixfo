@@ -26,6 +26,7 @@ from app.schemas.waybill import (
     WaybillAirlineFileBatchUploadResult,
     WaybillAirlineFileOut,
 )
+from app.services.alert_service import AlertService, CUSTOMS_DATA_NOT_UPLOADED_ALERT
 from app.services.permission_service import PermissionService
 from app.services.waybill_service import WaybillService
 
@@ -171,6 +172,7 @@ class WaybillAirlineFileService:
     def __init__(self, db: Session):
         self.db = db
         self.repo = WaybillService(db).repo
+        self.alerts = AlertService(db)
         self.storage_root = Path(settings.airline_file_storage_dir).resolve()
 
     def upload_for_waybill(
@@ -185,10 +187,10 @@ class WaybillAirlineFileService:
         extraction_method: str | None = "direct",
     ) -> AirlineFileUploadOutcome:
         PermissionService.assert_waybill_write(current_user)
-        WaybillService(self.db).get_visible(waybill_id, current_user)
+        waybill = WaybillService(self.db).get_visible(waybill_id, current_user)
         self._validate_pdf(file_name, content)
         return self._replace_file(
-            waybill_id,
+            waybill,
             file_name,
             content,
             content_type,
@@ -247,7 +249,7 @@ class WaybillAirlineFileService:
                 waybill = matched_waybills[0]
                 extracted_waybill_no = waybill.waybill_no
                 outcome = self._replace_file(
-                    waybill.id,
+                    waybill,
                     file_name,
                     content,
                     content_type,
@@ -349,7 +351,7 @@ class WaybillAirlineFileService:
 
     def _replace_file(
         self,
-        waybill_id: int,
+        waybill: AirWaybill,
         file_name: str,
         content: bytes,
         content_type: str | None,
@@ -358,12 +360,12 @@ class WaybillAirlineFileService:
         extracted_waybill_no: str | None,
         extraction_method: str | None,
     ) -> AirlineFileUploadOutcome:
-        stored_path = self._store_file(waybill_id, file_name, content)
+        stored_path = self._store_file(waybill.id, file_name, content)
         file_hash = hashlib.sha256(content).hexdigest()
-        existing = self.db.scalar(select(WaybillAirlineFile).where(WaybillAirlineFile.waybill_id == waybill_id))
+        existing = self.db.scalar(select(WaybillAirlineFile).where(WaybillAirlineFile.waybill_id == waybill.id))
         old_path = existing.stored_file_path if existing else None
         replaced_existing = existing is not None
-        record = existing or WaybillAirlineFile(waybill_id=waybill_id)
+        record = existing or WaybillAirlineFile(waybill_id=waybill.id)
 
         record.original_file_name = Path(file_name).name or "airline-file.pdf"
         record.stored_file_path = str(stored_path)
@@ -377,6 +379,11 @@ class WaybillAirlineFileService:
 
         self.db.add(record)
         try:
+            if waybill.customs_data_uploaded_at is None:
+                waybill.customs_data_uploaded_at = record.uploaded_at
+                waybill.customs_data_uploaded_by = current_user.id
+                waybill.updated_by = current_user.id
+            self.alerts.resolve_active(waybill, CUSTOMS_DATA_NOT_UPLOADED_ALERT, current_user)
             self.db.commit()
             self.db.refresh(record)
         except Exception:

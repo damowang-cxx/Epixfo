@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ---- Consignee（厂商）----
@@ -35,6 +35,7 @@ class ConsigneeOut(BaseModel):
 class ConsigneeContactCreate(BaseModel):
     consignee_id: int
     name: str = Field(min_length=1, max_length=128)
+    destination_port: str = Field(min_length=3, max_length=16, pattern=r"^[A-Z0-9]+$")
     address: str | None = None
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = None
@@ -43,9 +44,15 @@ class ConsigneeContactCreate(BaseModel):
     remark: str | None = None
     enabled: bool = True
 
+    @field_validator("destination_port", mode="before")
+    @classmethod
+    def normalize_destination_port(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
+
 
 class ConsigneeContactUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
+    destination_port: str | None = Field(default=None, min_length=3, max_length=16, pattern=r"^[A-Z0-9]+$")
     address: str | None = None
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = None
@@ -54,6 +61,11 @@ class ConsigneeContactUpdate(BaseModel):
     remark: str | None = None
     enabled: bool | None = None
 
+    @field_validator("destination_port", mode="before")
+    @classmethod
+    def normalize_destination_port(cls, value):
+        return value.strip().upper() if isinstance(value, str) else value
+
 
 class ConsigneeContactOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -61,6 +73,7 @@ class ConsigneeContactOut(BaseModel):
     id: int
     consignee_id: int
     name: str
+    destination_port: str | None = None
     address: str | None = None
     email: str | None = None
     phone: str | None = None

@@ -191,7 +191,10 @@ export function WaybillForm({ waybill }: { waybill?: Waybill }) {
 
   const visibleAgents = agents.filter((agent) => agent.enabled || state.carrier_agent_id === String(agent.id));
   const consigneeNameById = new Map(consignees.map((c) => [c.id, c.name]));
-  const visibleContacts = contacts.filter((c) => c.enabled || state.consignee_contact_id === String(c.id));
+  const visibleContacts = contacts.filter((c) =>
+    (c.enabled && c.destination_port === state.destination_port) ||
+    (editing && state.consignee_contact_id === String(c.id))
+  );
   const visibleCustomsUsers = users.filter(
     (user) =>
       user.roles.some((role) => role.code === "customs_staff") &&
@@ -213,6 +216,9 @@ export function WaybillForm({ waybill }: { waybill?: Waybill }) {
     setSaving(true);
     try {
       const payload = payloadFromState(state, editing);
+      if (waybill && state.planned_flight_info.trim() === formatPlannedFlightInfo(waybill.plan).trim()) {
+        delete payload.planned_flight_info;
+      }
       const result = editing
         ? await apiClient.patch<Waybill>(`/waybills/${waybill!.id}`, payload)
         : await apiClient.post<Waybill>("/waybills", payload);
@@ -236,7 +242,13 @@ export function WaybillForm({ waybill }: { waybill?: Waybill }) {
                   <RequiredLabel field={field} editing={editing} />
                   <div className={field.key === "quotation" ? "flex items-center gap-2" : undefined}>
                     {field.key === "destination_port" ? <DestinationPortSelect ports={ports} id={field.key} value={state.destination_port}
-                      onChange={(value) => setState((prev) => ({ ...prev, destination_port: value }))} /> : <Input
+                      onChange={(value) => setState((prev) => ({
+                        ...prev,
+                        destination_port: value,
+                        consignee_contact_id: contacts.some((contact) =>
+                          String(contact.id) === prev.consignee_contact_id && contact.destination_port === value
+                        ) ? prev.consignee_contact_id : ""
+                      }))} /> : <Input
                       id={field.key}
                       type={field.type || "text"}
                       placeholder={field.key === "planned_flight_info" ? "QR8943/01" : undefined}
@@ -285,7 +297,7 @@ export function WaybillForm({ waybill }: { waybill?: Waybill }) {
               </Select>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="consignee_contact_id">收货人</Label>
+              <Label htmlFor="consignee_contact_id">收件人</Label>
               <Select
                 value={state.consignee_contact_id || "__none__"}
                 onValueChange={(value) =>
@@ -296,7 +308,7 @@ export function WaybillForm({ waybill }: { waybill?: Waybill }) {
                   <SelectValue placeholder="选择收件人" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="__none__">不指定</SelectItem>
+                  <SelectItem value="__none__">{state.destination_port ? "不指定" : "请先选择目的港"}</SelectItem>
                   {visibleContacts.map((contact) => {
                     const company = consigneeNameById.get(contact.consignee_id) || "?";
                     const addr = (contact.address || "").split("\n")[0].slice(0, 30);

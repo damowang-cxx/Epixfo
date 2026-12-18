@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +16,9 @@ def _run(coro):
 
 
 class _FakeDb:
+    def begin_nested(self):
+        return nullcontext()
+
     def __init__(self) -> None:
         self.added = []
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from app.core.config import settings
+from app.core.config import DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS, settings
 from app.models.enums import WaybillLifecycleStatus
 
 
@@ -34,7 +34,7 @@ def compute_next_query_at(
     planned_flight_date: date | None,
     lifecycle_status: WaybillLifecycleStatus,
     now: datetime | None = None,
-    interval_hours: int = 2,
+    interval_hours: int = DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS,
 ) -> datetime | None:
     if planned_flight_date is None:
         return None

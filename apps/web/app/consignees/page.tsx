@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Bell, Mail, Pencil, Phone, Plus, Power, Save, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { DestinationPortSelect, useDestinationPorts } from "@/components/destination-ports";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -23,6 +24,7 @@ type ConsigneeDraft = {
 
 type ContactDraft = {
   name: string;
+  destinationPort: string;
   address: string;
   email: string;
   phones: string[];
@@ -45,7 +47,7 @@ function emptyConsigneeDraft(): ConsigneeDraft {
 }
 
 function emptyContactDraft(): ContactDraft {
-  return { name: "", address: "", email: "", phones: [""], taxInfo: "", remark: "" };
+  return { name: "", destinationPort: "", address: "", email: "", phones: [""], taxInfo: "", remark: "" };
 }
 
 function emptyNotifyPartyDraft(defaultName = ""): NotifyPartyDraft {
@@ -102,6 +104,7 @@ function PhoneInputs({ phones, onChange, label, disabled }: {
 function contactDraftFromItem(item: ConsigneeContact): ContactDraft {
   return {
     name: item.name || "",
+    destinationPort: item.destination_port || "",
     address: item.address || "",
     email: item.email || "",
     phones: splitPhones(item.phone),
@@ -127,6 +130,7 @@ function errorMessage(err: unknown, fallback: string) {
 }
 
 export default function ConsigneesPage() {
+  const { ports: destinationPorts, error: destinationPortsError } = useDestinationPorts();
   const [consignees, setConsignees] = useState<Consignee[]>([]);
   const [contacts, setContacts] = useState<ConsigneeContact[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -274,11 +278,16 @@ export default function ConsigneesPage() {
       setContactError("收件人名/收件公司名称为必填");
       return;
     }
+    if (!contactDraft.destinationPort) {
+      setContactError("请选择目的港");
+      return;
+    }
     setSavingContact(true);
     setContactError("");
     try {
       const body = {
         name: contactDraft.name.trim(),
+        destination_port: contactDraft.destinationPort,
         address: contactDraft.address.trim() || null,
         email: contactDraft.email.trim() || null,
         phone: joinPhones(contactDraft.phones),
@@ -514,6 +523,7 @@ export default function ConsigneesPage() {
                   {contactError}
                 </div>
               ) : null}
+              {destinationPortsError ? <p role="alert" className="mb-3 text-sm text-red-700">{destinationPortsError}</p> : null}
 
               {editingContactId !== null ? (
                 <div className="mb-4 rounded-md border border-purple-200 bg-purple-50 p-4">
@@ -525,6 +535,12 @@ export default function ConsigneesPage() {
                         onChange={(event) => setContactDraft((prev) => ({ ...prev, name: event.target.value }))}
                         placeholder="例如 Mission Freight BV - AMS"
                       />
+                    </div>
+                    <div className="md:col-span-2 space-y-1.5">
+                      <Label htmlFor="contact-destination-port">目的港 *</Label>
+                      <DestinationPortSelect ports={destinationPorts} id="contact-destination-port"
+                        value={contactDraft.destinationPort}
+                        onChange={(destinationPort) => setContactDraft((prev) => ({ ...prev, destinationPort }))} />
                     </div>
                     <div className="md:col-span-2">
                       <Label>地址</Label>
@@ -611,6 +627,7 @@ export default function ConsigneesPage() {
                             {item.name}
                           </span>
                           <Badge variant={item.enabled ? "green" : "gray"}>{item.enabled ? "启用" : "停用"}</Badge>
+                          <Badge variant={item.destination_port ? "gray" : "amber"}>{item.destination_port || "未归属目的港"}</Badge>
                         </div>
                         {item.address ? (
                           <div

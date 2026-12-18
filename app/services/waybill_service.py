@@ -31,6 +31,7 @@ from app.schemas.waybill import (
     WaybillUpdate,
 )
 from app.services.alert_service import AlertService
+from app.services.auto_flight_query_settings_service import AutoFlightQuerySettingsService
 from app.services.carrier_service import CarrierService
 from app.services.consignee_service import ConsigneeService
 from app.services.destination_port_service import DestinationPortService
@@ -93,7 +94,7 @@ class WaybillService:
 
         prefix, carrier_code, _adapter_code = self.carriers.identify_waybill(waybill_no)
         agent_snapshot = self._resolve_agent_snapshot(payload.carrier_agent_id)
-        consignee_snapshot = self._resolve_consignee_snapshot(payload.consignee_contact_id)
+        consignee_snapshot = self._resolve_consignee_snapshot(payload.consignee_contact_id, destination_port=destination)
         self._validate_customs_staff_id(payload.customs_staff_id)
         plan_data = self._plan_data_from_payload(payload)
         first_monitor_at, next_query_at = compute_monitor_window(plan_data.get("planned_flight_date"))
@@ -176,14 +177,14 @@ class WaybillService:
                 continue
             setattr(waybill, key, value)
         if plan_data:
+            previous_planned_date = waybill.plan.planned_flight_date if waybill.plan else None
             if waybill.plan is None:
                 waybill.plan = WaybillPlan(**plan_data)
             else:
                 for key, value in plan_data.items():
                     setattr(waybill.plan, key, value)
-            planned_date = waybill.plan.planned_flight_date
-            waybill.first_monitor_at, initial_next = compute_monitor_window(planned_date)
-            waybill.next_query_at = compute_next_query_at(planned_date, waybill.lifecycle_status) or initial_next
+            if waybill.plan.planned_flight_date != previous_planned_date:
+                self._refresh_query_schedule(waybill)
         waybill.updated_by = current_user.id
         if auto_commit:
             self.db.commit()
@@ -528,6 +529,22 @@ class WaybillService:
         self.db.commit()
         return self.repo.get(waybill.id) or waybill
 
+    def _refresh_query_schedule(self, waybill: AirWaybill) -> None:
+        planned_date = waybill.plan.planned_flight_date if waybill.plan else None
+        waybill.first_monitor_at, waybill.next_query_at = compute_monitor_window(planned_date)
+        if not waybill.monitor_enabled or waybill.lifecycle_status in {
+            WaybillLifecycleStatus.PICKED_UP,
+            WaybillLifecycleStatus.VOIDED,
+        }:
+            waybill.next_query_at = None
+        elif planned_date is not None and waybill.last_query_at is not None:
+            waybill.next_query_at = compute_next_query_at(
+                planned_date,
+                waybill.lifecycle_status,
+                now=waybill.last_query_at,
+                interval_hours=AutoFlightQuerySettingsService(self.db).get_model().query_interval_hours,
+            )
+
     def delete(self, waybill_id: int, current_user: User) -> None:
         PermissionService.assert_waybill_write(current_user)
         waybill = self.repo.get(waybill_id)
@@ -543,10 +560,7 @@ class WaybillService:
         if waybill is None:
             raise not_found("Waybill not found")
         waybill.lifecycle_status = payload.lifecycle_status
-        waybill.next_query_at = compute_next_query_at(
-            waybill.plan.planned_flight_date if waybill.plan else None,
-            payload.lifecycle_status,
-        )
+        self._refresh_query_schedule(waybill)
         waybill.updated_by = current_user.id
         self.alerts.check_customs_data_upload(waybill)
         self.db.commit()
@@ -629,6 +643,8 @@ class WaybillService:
     def _resolve_consignee_snapshot(
         self,
         consignee_contact_id: int | None,
+        *,
+        destination_port: str | None = None,
     ) -> tuple[int, str] | None:
         """根据 consignee_contact_id 查收件人记录，返回 (id, 厂商名作为快照) 元组。
 
@@ -639,6 +655,10 @@ class WaybillService:
         contact = self.consignees.get_contact(consignee_contact_id)
         if contact is None:
             raise bad_request("consignee_contact_not_found")
+        if destination_port is not None and not contact.enabled:
+            raise bad_request("停用的收件人不能用于新建提单")
+        if destination_port is not None and contact.destination_port != destination_port:
+            raise bad_request("收件人目的港与提单目的港不一致")
         snapshot_source = contact.name or (contact.consignee.name if contact.consignee else "")
         snapshot = snapshot_source[:255]
         return contact.id, snapshot

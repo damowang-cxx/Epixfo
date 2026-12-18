@@ -7,6 +7,7 @@ patch_platform_wmi()
 from sqlalchemy import BigInteger, Boolean, String
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.config import DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS
 from app.core.database import Base
 from app.models.mixins import TimestampMixin
 
@@ -22,5 +23,9 @@ class AutoFlightQuerySettings(Base, TimestampMixin):
         default="general_adapter",
         server_default="general_adapter",
     )
-    query_interval_hours: Mapped[int] = mapped_column(nullable=False, default=2, server_default="2")
+    query_interval_hours: Mapped[int] = mapped_column(
+        nullable=False,
+        default=DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS,
+        server_default=str(DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS),
+    )
     scan_limit: Mapped[int] = mapped_column(nullable=False, default=50, server_default="50")

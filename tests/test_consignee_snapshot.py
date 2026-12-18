@@ -66,3 +66,28 @@ def test_resolve_consignee_snapshot_handles_orphan_contact() -> None:
     _id, snapshot = service._resolve_consignee_snapshot(2)
     assert _id == 2
     assert snapshot == ""
+
+
+def test_new_waybill_rejects_consignee_from_other_destination() -> None:
+    contact = SimpleNamespace(id=7, name="Contact", destination_port="LHR", enabled=True, consignee=None)
+    service = _make_service(lambda _id: contact)
+
+    with pytest.raises(HTTPException) as error:
+        service._resolve_consignee_snapshot(7, destination_port="AMS")
+
+    assert error.value.status_code == 400
+    assert "目的港" in error.value.detail
+    assert service._resolve_consignee_snapshot(7, destination_port="LHR") == (7, "Contact")
+
+
+def test_new_waybill_rejects_disabled_consignee() -> None:
+    contact = SimpleNamespace(id=7, name="Contact", destination_port="AMS", enabled=False, consignee=None)
+    service = _make_service(lambda _id: contact)
+
+    with pytest.raises(HTTPException) as error:
+        service._resolve_consignee_snapshot(7, destination_port="AMS")
+
+    assert error.value.status_code == 400
+    assert "停用" in error.value.detail
+    # Editing an existing waybill may still retain its historical contact.
+    assert service._resolve_consignee_snapshot(7) == (7, "Contact")

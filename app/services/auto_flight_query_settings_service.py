@@ -3,7 +3,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.adapters.carrier_query.registry import GENERAL_ADAPTER_CODE, registry
-from app.core.config import settings
+from app.core.config import DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS, settings
 from app.core.exceptions import bad_request
 from app.models.system import AutoFlightQuerySettings
 from app.schemas.monitor import AutoFlightQuerySettingsOut, AutoFlightQuerySettingsUpdate
@@ -23,7 +23,7 @@ class AutoFlightQuerySettingsService:
                 id=DEFAULT_SETTINGS_ID,
                 fallback_enabled=True,
                 fallback_adapter_code=GENERAL_ADAPTER_CODE,
-                query_interval_hours=2,
+                query_interval_hours=DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS,
                 scan_limit=50,
             )
             self.db.add(item)

@@ -3,6 +3,9 @@ from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+DEFAULT_WAYBILL_QUERY_INTERVAL_HOURS = 12
+
+
 class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/epixfo"
     jwt_secret: str = "change-me-in-production"

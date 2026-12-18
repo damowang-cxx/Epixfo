@@ -17,6 +17,7 @@ from app.schemas.consignee import (
     ConsigneeCreate,
     ConsigneeUpdate,
 )
+from app.services.destination_port_service import DestinationPortService
 
 
 class ConsigneeService:
@@ -58,6 +59,7 @@ class ConsigneeService:
         return self.repo.get_notify_party(contact_id)
 
     def create_contact(self, payload: ConsigneeContactCreate) -> ConsigneeContact:
+        DestinationPortService(self.db).require(payload.destination_port)
         contact = ConsigneeContact(**payload.model_dump())
         self.db.add(contact)
         self.db.commit()
@@ -95,6 +97,8 @@ class ConsigneeService:
         contact = self.repo.get_contact(contact_id)
         if contact is None:
             return None
+        if "destination_port" in payload.model_fields_set:
+            DestinationPortService(self.db).require(payload.destination_port)
         for key, value in payload.model_dump(exclude_unset=True).items():
             setattr(contact, key, value)
         self.db.commit()

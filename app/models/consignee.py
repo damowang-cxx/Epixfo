@@ -39,6 +39,7 @@ class ConsigneeContact(Base, TimestampMixin):
     __tablename__ = "consignee_contacts"
     __table_args__ = (
         Index("idx_consignee_contacts_consignee_id", "consignee_id"),
+        Index("idx_consignee_contacts_destination_port", "destination_port"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -48,6 +49,7 @@ class ConsigneeContact(Base, TimestampMixin):
         nullable=False,
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
+    destination_port: Mapped[Optional[str]] = mapped_column(String(16), ForeignKey("destination_ports.code"))
     address: Mapped[Optional[str]] = mapped_column(Text)
     email: Mapped[Optional[str]] = mapped_column(String(255))
     phone: Mapped[Optional[str]] = mapped_column(Text)

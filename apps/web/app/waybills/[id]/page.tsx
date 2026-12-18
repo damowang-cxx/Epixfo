@@ -247,9 +247,20 @@ export default function WaybillDetailPage() {
 
   async function triggerQuery() {
     if (!id) return;
-    await apiClient.post<QuerySnapshot>(`/waybills/${id}/trigger-query`);
-    setMessage("已触发查询。本期 CZ 适配器会返回未配置真实查询的占位失败结果。");
-    load();
+    setMessage("");
+    try {
+      const snapshot = await apiClient.post<QuerySnapshot>(`/waybills/${id}/trigger-query`);
+      if (snapshot.query_status === "failed") {
+        setMessage(snapshot.error_message || "航司查询失败，详情见查询快照。");
+      } else if (snapshot.query_status === "partial_success") {
+        setMessage("已保存部分查询结果，详情见查询快照。");
+      } else {
+        setMessage("查询成功，结果已写入提单。");
+      }
+      load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "触发查询失败。");
+    }
   }
 
   async function updateManualStatus() {
@@ -358,8 +369,14 @@ export default function WaybillDetailPage() {
     setMessage("");
     try {
       const uploaded = await apiClient.postForm<WaybillAirlineFile>(`/waybills/${id}/airline-file`, formData);
-      setWaybill((current) => (current ? { ...current, airline_file: uploaded } : current));
+      setWaybill((current) => (current ? {
+        ...current,
+        airline_file: uploaded,
+        customs_data_uploaded_at: current.customs_data_uploaded_at || uploaded.uploaded_at,
+        customs_data_uploaded_by: current.customs_data_uploaded_by || uploaded.uploaded_by
+      } : current));
       setMessage("提单文件已上传。");
+      load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "提单文件上传失败。");
     } finally {

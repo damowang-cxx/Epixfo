@@ -3,7 +3,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import bad_request, not_found
-from app.models import AirWaybill, WarehouseReceipt, WaybillPrebooking
+from app.models import AirWaybill, ConsigneeContact, WarehouseReceipt, WaybillPrebooking
 from app.models.destination_port import DestinationPort
 
 
@@ -50,6 +50,7 @@ class DestinationPortService:
         if (
             self.db.scalar(select(AirWaybill.id).where(func.upper(func.trim(AirWaybill.destination_port)) == code).limit(1))
             or self.db.scalar(select(WaybillPrebooking.id).where(func.upper(func.trim(WaybillPrebooking.destination_port)) == code).limit(1))
+            or self.db.scalar(select(ConsigneeContact.id).where(ConsigneeContact.destination_port == code).limit(1))
             or self.db.scalar(select(WarehouseReceipt.id).where(WarehouseReceipt.destination_ports_override.contains([code])).limit(1))
             or self.db.scalar(
                 select(WarehouseReceipt.id)
@@ -57,6 +58,6 @@ class DestinationPortService:
                 .limit(1)
             )
         ):
-            raise bad_request(f"目的港 {code} 仍被提单、预排仓或入仓文件使用，无法删除")
+            raise bad_request(f"目的港 {code} 仍被提单、预排仓、入仓文件或收件人使用，无法删除")
         self.db.delete(item)
         self.db.commit()

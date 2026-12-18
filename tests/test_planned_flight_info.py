@@ -151,6 +151,8 @@ def test_update_waybill_parses_planned_flight_info(monkeypatch) -> None:
         carrier_code="CZ",
         plan=SimpleNamespace(planned_flight_no="OLD123", planned_flight_date=date(2026, 5, 28)),
         updated_by=None,
+        monitor_enabled=True,
+        last_query_at=None,
         first_monitor_at=None,
         next_query_at=None,
     )
@@ -161,7 +163,23 @@ def test_update_waybill_parses_planned_flight_info(monkeypatch) -> None:
     assert result.plan.planned_flight_no == "QR8943"
     assert result.plan.planned_flight_date == date(2026, 5, 25)
     assert result.first_monitor_at.date() == date(2026, 5, 22)
+    assert result.next_query_at == result.first_monitor_at
     assert service.db.committed is True
+
+
+def test_unchanged_plan_date_preserves_next_query() -> None:
+    next_query = datetime(2026, 5, 26, 7, 15, tzinfo=app_timezone())
+    waybill = SimpleNamespace(
+        id=7,
+        lifecycle_status=WaybillLifecycleStatus.MONITORING,
+        plan=SimpleNamespace(planned_flight_no="CZ307", planned_flight_date=date(2026, 5, 28)),
+        next_query_at=next_query,
+    )
+    service = _service(waybill)
+
+    result = service.update(7, WaybillUpdate(planned_flight_date=date(2026, 5, 28), planned_route_text="CAN-AMS"), _user())
+
+    assert result.next_query_at == next_query
 
 
 def test_update_waybill_rejects_invalid_planned_flight_info(monkeypatch) -> None:

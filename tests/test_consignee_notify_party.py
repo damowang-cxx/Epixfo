@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.models import ConsigneeNotifyParty
+from app.models.destination_port import DestinationPort
 from app.schemas.consignee import ConsigneeContactCreate, ConsigneeContactUpdate, ConsigneeNotifyPartyUpsert
 from app.services.consignee_service import ConsigneeService
 
@@ -18,6 +19,9 @@ class FakeDb:
 
     def add(self, item):
         self.added.append(item)
+
+    def get(self, model, key):
+        return DestinationPort(code=key) if model is DestinationPort and key in {"AMS", "LHR"} else None
 
     def commit(self):
         self.committed = True
@@ -59,9 +63,30 @@ def test_consignee_contact_create_requires_name() -> None:
 
 
 def test_consignee_contact_create_accepts_name() -> None:
-    payload = ConsigneeContactCreate(consignee_id=1, name="Mission Freight AMS")
+    payload = ConsigneeContactCreate(consignee_id=1, name="Mission Freight AMS", destination_port=" ams ")
 
     assert payload.name == "Mission Freight AMS"
+    assert payload.destination_port == "AMS"
+
+
+def test_consignee_contact_requires_configured_destination() -> None:
+    with pytest.raises(ValidationError):
+        ConsigneeContactCreate(consignee_id=1, name="Contact")
+    service = _make_service(None)
+    with pytest.raises(Exception) as error:
+        service.create_contact(ConsigneeContactCreate(consignee_id=1, name="Contact", destination_port="JFK"))
+    assert "尚未配置" in str(error.value)
+    assert service.db.added == []
+
+
+def test_consignee_contact_destination_can_be_updated() -> None:
+    contact = SimpleNamespace(id=7, name="Contact", destination_port="AMS")
+    service = _make_service(contact)
+
+    result = service.update_contact(7, ConsigneeContactUpdate(destination_port=" lhr "))
+
+    assert result.destination_port == "LHR"
+    assert service.db.committed is True
 
 
 def test_upsert_notify_party_creates_first_record() -> None:
@@ -131,7 +156,7 @@ def test_contact_and_notify_party_preserve_multiple_phones_over_old_limit() -> N
     assert len(phones) > 64
     service = _make_service(SimpleNamespace(id=7, name="Contact"))
 
-    contact = service.create_contact(ConsigneeContactCreate(consignee_id=1, name="Contact", phone=phones))
+    contact = service.create_contact(ConsigneeContactCreate(consignee_id=1, name="Contact", destination_port="AMS", phone=phones))
     assert contact.phone == phones
     service.update_contact(7, ConsigneeContactUpdate(phone=phones))
     assert service.repo.contact.phone == phones

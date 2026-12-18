@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from app.core.platform_patch import patch_platform_wmi
@@ -31,6 +32,9 @@ from app.utils.datetime_utils import compute_next_query_at, utc_now
 from app.utils.waybill_utils import event_hash
 
 
+logger = logging.getLogger(__name__)
+
+
 @dataclass
 class _QueryAttempt:
     snapshot: WaybillQuerySnapshot
@@ -54,11 +58,15 @@ class MonitorService:
         if final_attempt.usable and final_attempt.parsed is not None:
             self.alerts.handle_query_success(waybill)
             try:
-                self._persist_parsed(waybill, final_attempt.snapshot.id, final_attempt.parsed)
-                self.db.flush()
-                self.lifecycle.update_waybill_lifecycle(waybill)
-                self.alerts.check_after_parse(waybill)
+                with self.db.begin_nested():
+                    self._persist_parsed(waybill, final_attempt.snapshot.id, final_attempt.parsed)
+                    self.db.flush()
+                    self.lifecycle.update_waybill_lifecycle(waybill)
+                    self.alerts.check_after_parse(waybill)
             except Exception as exc:
+                final_attempt.snapshot.query_status = QueryStatus.FAILED
+                final_attempt.snapshot.error_code = "persist_failed"
+                final_attempt.snapshot.error_message = str(exc)
                 self.alerts.create_or_update_active(
                     waybill,
                     "parse_failed",
@@ -320,12 +328,21 @@ class MonitorService:
         waybill.next_query_at = compute_next_query_at(
             planned_date,
             waybill.lifecycle_status,
+            now=waybill.last_query_at,
             interval_hours=self._auto_settings().query_interval_hours,
         )
 
     async def run_due_waybills(self, limit: int | None = None) -> int:
         scan_limit = limit if limit is not None else self._auto_settings().scan_limit
         due = self.waybills.due_waybills(utc_now(), scan_limit)
+        processed = 0
         for waybill in due:
-            await self.trigger_query(waybill)
-        return len(due)
+            waybill_id = waybill.id
+            try:
+                await self.trigger_query(waybill)
+            except Exception:
+                self.db.rollback()
+                logger.exception("Waybill %s query could not be completed", waybill_id)
+            else:
+                processed += 1
+        return processed

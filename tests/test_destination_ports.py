@@ -106,7 +106,7 @@ def test_receipt_uses_manual_destination_instead_of_raw_channel_tags():
     assert "channel_tags @>" in automatic_receipt_query
 
 
-@pytest.mark.parametrize("scalar_results", [[1], [None, 1], [None, None, 1], [None, None, None, 1]])
+@pytest.mark.parametrize("scalar_results", [[1], [None, 1], [None, None, 1], [None, None, None, 1], [None, None, None, None, 1]])
 def test_destination_in_use_cannot_be_deleted(scalar_results):
     db = FakeDb()
     db.scalar_results = scalar_results

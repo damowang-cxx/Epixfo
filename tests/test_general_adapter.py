@@ -59,6 +59,17 @@ def test_query_not_found_returns_failed_with_raw_response(monkeypatch: pytest.Mo
     assert result.raw_response is not None
 
 
+def test_query_rejects_not_found_placeholder_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = _load_sample()
+    raw["orders"] = [{"status": {"code": "NotFound", "description": "Transit"}, "events": []}]
+    monkeypatch.setattr(general_adapter_module, "query_fiftyone_tracking_aircargo", lambda awb: raw)
+
+    result = _run(GeneralAdapter().query("784-83633734"))
+
+    assert result.status == QueryStatus.FAILED
+    assert result.error_code == "awb_not_found"
+
+
 def test_query_stale_cache_returns_partial_success(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_query(awb: str):
         raw = _load_sample()
