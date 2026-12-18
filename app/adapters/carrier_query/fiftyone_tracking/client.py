@@ -490,19 +490,27 @@ def _parse_json_response(text: str) -> Any:
 
 
 def _find_supported_item(items: list[Any], formatted_awb: str) -> dict[str, Any] | None:
-    dict_items = [item for item in items if isinstance(item, dict)]
-    return next((item for item in dict_items if item.get("track_number") == formatted_awb), None) or (
-        dict_items[0] if dict_items else None
+    awb_digits = _remove_separators(formatted_awb)
+    return next(
+        (
+            item for item in items
+            if isinstance(item, dict) and _remove_separators(item.get("track_number")) == awb_digits
+        ),
+        None,
     )
 
 
 def _find_tracking_record(tracking_raw: dict[str, Any] | None, formatted_awb: str) -> dict[str, Any] | None:
     if not isinstance(tracking_raw, dict):
         return None
-    candidate = tracking_raw.get(formatted_awb) or tracking_raw.get(_remove_separators(formatted_awb))
-    if isinstance(candidate, dict):
-        return candidate
-    return next((value for value in tracking_raw.values() if isinstance(value, dict) and "return_data" in value), None)
+    awb_digits = _remove_separators(formatted_awb)
+    for key, record in tracking_raw.items():
+        if not isinstance(record, dict) or "return_data" not in record:
+            continue
+        returned_number = record.get("track_number")
+        if _remove_separators(returned_number or key) == awb_digits:
+            return record
+    return None
 
 
 def _read_fresh_cache(cache_path: Path, ttl_seconds: int) -> dict[str, Any] | None:

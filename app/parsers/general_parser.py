@@ -144,6 +144,20 @@ class GeneralParser:
                 )
             )
 
+        order_status = official_info.raw_data.get("status") if official_info else None
+        if (
+            isinstance(order_status, dict)
+            and str(order_status.get("code") or "").strip().casefold() == "delivered"
+            and not any(event.normalized_event_type == OfficialEventType.PICKED_UP for event in parsed_statuses)
+        ):
+            parsed_statuses.append(
+                ParsedStatusEvent(
+                    status_text="51Tracking 运单状态为已签收",
+                    normalized_event_type=OfficialEventType.PICKED_UP,
+                    raw_data={"waybill_status": order_status},
+                )
+            )
+
         parsed_assemblies: list[ParsedAssemblyEvent] = []
         for row in assembly_events:
             parsed_assemblies.append(

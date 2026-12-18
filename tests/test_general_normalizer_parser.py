@@ -3,6 +3,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
 from app.adapters.carrier_query.normalizers.general import GeneralNormalizer
 from app.models.enums import OfficialEventType
 from app.parsers.general_parser import GeneralParser
@@ -64,3 +66,18 @@ def test_general_parser_outputs_standard_parsed_data() -> None:
     assert OfficialEventType.PICKUP_NOTIFIED in event_types
     assert OfficialEventType.PICKED_UP in event_types
     assert parsed.status_events[0].airport_code == "CAN"
+
+
+@pytest.mark.parametrize("code", ["Delivered", "NotFound", "InTransit"])
+def test_general_parser_recognizes_explicit_delivery_without_event_history(code) -> None:
+    raw = _load_sample()
+    raw["orders"][0]["events"] = []
+    raw["orders"][0]["status"]["code"] = code
+
+    parsed = GeneralParser().parse(GeneralNormalizer().normalize(raw))
+
+    assert bool(parsed.status_events) == (code == "Delivered")
+    if parsed.status_events:
+        event = parsed.status_events[0]
+        assert event.normalized_event_type == OfficialEventType.PICKED_UP
+        assert event.event_time_local is None

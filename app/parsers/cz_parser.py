@@ -137,6 +137,19 @@ class CZParser:
                 )
             )
 
+        milestones = (raw_response.get("csair") or {}).get("milestones") or {}
+        delivered = milestones.get("delivered") or {}
+        if delivered.get("status") == "done" and not any(
+            event.normalized_event_type == OfficialEventType.PICKED_UP for event in parsed_statuses
+        ):
+            parsed_statuses.append(
+                ParsedStatusEvent(
+                    status_text="南航官网标记提取完成",
+                    normalized_event_type=OfficialEventType.PICKED_UP,
+                    raw_data={"delivered_milestone": delivered},
+                )
+            )
+
         parsed_assemblies: list[ParsedAssemblyEvent] = []
         for row in assembly_events:
             status_text = str(_pick(row, "货物状态", "status_text") or "")

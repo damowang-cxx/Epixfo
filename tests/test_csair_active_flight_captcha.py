@@ -232,6 +232,45 @@ def test_enrich_distinguishes_same_flight_by_date_and_leg(monkeypatch: pytest.Mo
     assert bookings[2]["depPlanTime"] == "2026-05-02 02:00:00"
 
 
+@pytest.mark.parametrize(
+    ("flight_no", "leg", "departure_time"),
+    [
+        ("CZ307", "CAN-AMS", "2026-12-12 01:00:00"),
+        ("CZ308", "CAN-AMS", "2026-11-12 01:00:00"),
+        ("CZ307", "PKX-AMS", "2026-11-12 01:00:00"),
+    ],
+)
+def test_enrich_rejects_the_wrong_flight_even_when_it_is_the_only_result(
+    monkeypatch: pytest.MonkeyPatch, flight_no: str, leg: str, departure_time: str
+) -> None:
+    monkeypatch.setattr(
+        client,
+        "query_active_flight",
+        lambda *args, **kwargs: [{"flightNo": flight_no, "leg": leg, "depPlanTime": departure_time}],
+    )
+    booking = {"flight": "CZ307", "flightDate": "2026-11-12", "fromStation": "CAN", "toStation": "AMS"}
+
+    client._enrich_bookings_with_active_flight(object(), [booking], debug_dir=None)
+
+    assert booking["depPlanTime"] is None
+
+
+def test_enrich_uses_the_booked_date_when_actual_departure_is_delayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        client,
+        "query_active_flight",
+        lambda *args, **kwargs: [{
+            "flightNo": "CZ0307", "leg": "CAN-AMS",
+            "depPlanTime": "2026-11-30 23:45:00", "depActualTime": "2026-12-01 03:00:00",
+        }],
+    )
+    booking = {"flight": "CZ307", "flightDate": "2026-11-30", "fromStation": "CAN", "toStation": "AMS"}
+
+    client._enrich_bookings_with_active_flight(object(), [booking], debug_dir=None)
+
+    assert booking["depActualTime"] == "2026-12-01 03:00:00"
+
+
 def test_query_awb_keeps_booking_when_awb_info_missing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(client, "build_session", lambda: _SessionContext())
     monkeypatch.setattr(client, "fetch_viewstate", lambda session: {"__VIEWSTATE": "v"})

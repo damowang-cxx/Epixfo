@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.adapters.carrier_query.base import CarrierQueryResult
-from app.models.enums import CarrierAdapterType, CarrierQueryMethod, QueryStatus, WaybillLifecycleStatus
-from app.parsers.base import ParsedCarrierData, ParsedOfficialInfo
+from app.models.enums import CarrierAdapterType, CarrierQueryMethod, OfficialEventType, QueryStatus, WaybillLifecycleStatus
+from app.parsers.base import ParsedCarrierData, ParsedOfficialInfo, ParsedStatusEvent
 from app.services import monitor_service as monitor_service_module
 from app.services.monitor_service import MonitorService
 
@@ -65,7 +65,7 @@ def _success_result(adapter_code: str, carrier_code: str = "CZ") -> CarrierQuery
         carrier_code=carrier_code,
         adapter_code=adapter_code,
         query_method=CarrierQueryMethod.PROTOCOL,
-        raw_response={"ok": True},
+        raw_response={"adapter_code": adapter_code},
     )
 
 
@@ -97,7 +97,11 @@ def _make_service(mapping, fallback_enabled: bool = True):
 
 
 def _patch_parser(monkeypatch: pytest.MonkeyPatch) -> None:
-    parser = SimpleNamespace(parse=lambda raw: ParsedCarrierData(official_info=ParsedOfficialInfo(official_waybill_no="x")))
+    parser = SimpleNamespace(
+        parse=lambda raw: ParsedCarrierData(
+            status_events=[ParsedStatusEvent(normalized_event_type=OfficialEventType.FLIGHT_DEPARTED)]
+        )
+    )
     monkeypatch.setattr(monitor_service_module.parser_registry, "get", lambda code: parser)
 
 
@@ -274,3 +278,80 @@ def test_monitor_general_adapter_pool_uses_configured_order(monkeypatch: pytest.
     assert snapshot.carrier_code == "ZZ"
     assert first.calls == ["784-83707805"]
     assert second.calls == ["784-83707805"]
+
+
+@pytest.mark.parametrize("primary_error", ["no_lifecycle_events", "parse_failed", "awb_mismatch", "persist_failed"])
+def test_monitor_tries_general_when_the_primary_cannot_update_status(monkeypatch, primary_error) -> None:
+    waybill_no = "784-83707805"
+    specific = _StubAdapter(_success_result("cz_adapter"))
+    general = _StubAdapter(_success_result("general_adapter", "UNKNOWN"))
+    adapters = {"cz_adapter": specific, "general_adapter": general}
+    monkeypatch.setattr(monitor_service_module.registry, "get", adapters.get)
+    service = _make_service(mapping=SimpleNamespace(adapter_code="cz_adapter", carrier_code="CZ"))
+
+    def parse(raw):
+        if raw["adapter_code"] == "general_adapter":
+            return ParsedCarrierData(
+                status_events=[ParsedStatusEvent(normalized_event_type=OfficialEventType.PICKED_UP)]
+            )
+        if primary_error == "parse_failed":
+            raise ValueError("Unsupported provider response")
+        if primary_error == "awb_mismatch":
+            return ParsedCarrierData(official_info=ParsedOfficialInfo(official_waybill_no="784-83633734"))
+        event_type = (
+            OfficialEventType.UNKNOWN if primary_error == "no_lifecycle_events" else OfficialEventType.FLIGHT_DEPARTED
+        )
+        return ParsedCarrierData(
+            status_events=[ParsedStatusEvent(normalized_event_type=event_type)]
+        )
+
+    def persist_events(events):
+        if events[0].normalized_event_type == OfficialEventType.FLIGHT_DEPARTED:
+            raise ValueError("Invalid primary data")
+        persisted.extend(events)
+
+    persisted = []
+    monkeypatch.setattr(monitor_service_module.parser_registry, "get", lambda code: SimpleNamespace(parse=parse))
+    service.waybills.add_status_events = persist_events
+    waybill = SimpleNamespace(
+        id=7, carrier_code="CZ", carrier_prefix="784", waybill_no=waybill_no,
+        plan=None, lifecycle_status=WaybillLifecycleStatus.MONITORING,
+    )
+
+    snapshot = _run(service.trigger_query(waybill))
+
+    assert specific.calls == general.calls == [waybill_no]
+    assert snapshot.adapter_code == "general_adapter"
+    assert snapshot.query_status == QueryStatus.SUCCESS
+    assert service.db.added[0].error_code == primary_error
+    assert [event.normalized_event_type for event in persisted] == [OfficialEventType.PICKED_UP]
+
+
+def test_monitor_retains_primary_summary_if_general_also_fails(monkeypatch) -> None:
+    waybill_no = "784-83707805"
+    specific = _StubAdapter(_success_result("cz_adapter"))
+    general = _StubAdapter(_failed_result("general_adapter"))
+    adapters = {"cz_adapter": specific, "general_adapter": general}
+    monkeypatch.setattr(monitor_service_module.registry, "get", adapters.get)
+    parser = SimpleNamespace(
+        parse=lambda raw: ParsedCarrierData(official_info=ParsedOfficialInfo(official_waybill_no=waybill_no))
+    )
+    monkeypatch.setattr(monitor_service_module.parser_registry, "get", lambda code: parser)
+    service = _make_service(mapping=SimpleNamespace(adapter_code="cz_adapter", carrier_code="CZ"))
+    persisted = []
+    updated_statuses = []
+    service.waybills.replace_official_info = lambda waybill_id, info: persisted.append(info)
+    service.lifecycle.update_waybill_lifecycle = updated_statuses.append
+    waybill = SimpleNamespace(
+        id=8, carrier_code="CZ", carrier_prefix="784", waybill_no=waybill_no,
+        plan=None, lifecycle_status=WaybillLifecycleStatus.MONITORING,
+    )
+
+    snapshot = _run(service.trigger_query(waybill))
+
+    assert general.calls == [waybill_no]
+    assert snapshot.adapter_code == "cz_adapter"
+    assert snapshot.query_status == QueryStatus.PARTIAL_SUCCESS
+    assert snapshot.error_code == "no_lifecycle_events"
+    assert persisted[0].official_waybill_no == waybill_no
+    assert updated_statuses == []

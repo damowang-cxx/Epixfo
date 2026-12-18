@@ -27,19 +27,25 @@ from app.repositories.carrier_repository import CarrierRepository
 from app.repositories.waybill_repository import WaybillRepository
 from app.services.alert_service import AlertService
 from app.services.auto_flight_query_settings_service import AutoFlightQuerySettingsService
-from app.services.lifecycle_service import LifecycleService
+from app.services.lifecycle_service import LIFECYCLE_PRIORITY, LifecycleService
 from app.utils.datetime_utils import compute_next_query_at, utc_now
-from app.utils.waybill_utils import event_hash
+from app.utils.waybill_utils import event_hash, normalize_waybill_no, validate_waybill_no
 
 
 logger = logging.getLogger(__name__)
+LIFECYCLE_EVENT_TYPES = {event_type for event_type, _ in LIFECYCLE_PRIORITY}
 
 
 @dataclass
 class _QueryAttempt:
     snapshot: WaybillQuerySnapshot
     parsed: ParsedCarrierData | None = None
-    usable: bool = False
+
+    @property
+    def has_lifecycle_event(self) -> bool:
+        return self.parsed is not None and any(
+            event.normalized_event_type in LIFECYCLE_EVENT_TYPES for event in self.parsed.status_events
+        )
 
 
 class MonitorService:
@@ -55,27 +61,18 @@ class MonitorService:
         auto_settings = self._auto_settings()
         final_attempt = await self._run_query_plan(waybill, self._query_plan(waybill, auto_settings))
 
-        if final_attempt.usable and final_attempt.parsed is not None:
-            self.alerts.handle_query_success(waybill)
-            try:
-                with self.db.begin_nested():
-                    self._persist_parsed(waybill, final_attempt.snapshot.id, final_attempt.parsed)
-                    self.db.flush()
-                    self.lifecycle.update_waybill_lifecycle(waybill)
-                    self.alerts.check_after_parse(waybill)
-            except Exception as exc:
-                final_attempt.snapshot.query_status = QueryStatus.FAILED
-                final_attempt.snapshot.error_code = "persist_failed"
-                final_attempt.snapshot.error_message = str(exc)
+        if final_attempt.snapshot.query_status == QueryStatus.FAILED:
+            if final_attempt.snapshot.error_code == "persist_failed":
                 self.alerts.create_or_update_active(
                     waybill,
                     "parse_failed",
                     level=AlertLevel.WARNING,
                     title="官网数据解析失败",
-                    description=str(exc),
+                    description=final_attempt.snapshot.error_message,
                 )
-        else:
             self.alerts.handle_query_failure(waybill)
+        else:
+            self.alerts.handle_query_success(waybill)
 
         self._schedule_next(waybill)
         self.db.commit()
@@ -103,20 +100,55 @@ class MonitorService:
         return codes
 
     async def _run_query_plan(self, waybill: AirWaybill, adapter_codes: list[str]) -> _QueryAttempt:
-        final_attempt: _QueryAttempt | None = None
+        attempts: list[_QueryAttempt] = []
+        partial_attempts: list[_QueryAttempt] = []
         for adapter_code in adapter_codes:
-            final_attempt = await self._query_with_adapter(waybill, adapter_code)
-            if final_attempt.usable:
-                return final_attempt
+            attempt = await self._query_with_adapter(waybill, adapter_code)
+            attempts.append(attempt)
+            if attempt.parsed is None:
+                continue
+            if not attempt.has_lifecycle_event:
+                if attempt.snapshot.query_status == QueryStatus.SUCCESS:
+                    attempt.snapshot.query_status = QueryStatus.PARTIAL_SUCCESS
+                    attempt.snapshot.error_code = "no_lifecycle_events"
+                    attempt.snapshot.error_message = "查询已返回提单数据，但缺少可更新生命周期的货物状态。"
+                partial_attempts.append(attempt)
+            elif attempt.snapshot.error_code == "stale_cache":
+                partial_attempts.append(attempt)
+            elif self._apply_query_attempt(waybill, attempt):
+                return attempt
 
-        if final_attempt is not None:
-            return final_attempt
+        for attempt in partial_attempts:
+            if self._apply_query_attempt(waybill, attempt):
+                return attempt
+        if attempts:
+            return next(
+                (attempt for attempt in reversed(attempts) if attempt.snapshot.error_code == "persist_failed"),
+                attempts[-1],
+            )
         return self._record_adapter_not_found(
             waybill,
             adapter_code=None,
             error_code="general_adapter_pool_empty",
             error_message="No enabled general carrier adapters were available.",
         )
+
+    def _apply_query_attempt(self, waybill: AirWaybill, attempt: _QueryAttempt) -> bool:
+        if attempt.parsed is None:
+            return False
+        try:
+            with self.db.begin_nested():
+                self._persist_parsed(waybill, attempt.snapshot.id, attempt.parsed)
+                self.db.flush()
+                if attempt.has_lifecycle_event:
+                    self.lifecycle.update_waybill_lifecycle(waybill)
+                self.alerts.check_after_parse(waybill)
+        except Exception as exc:
+            attempt.snapshot.query_status = QueryStatus.FAILED
+            attempt.snapshot.error_code = "persist_failed"
+            attempt.snapshot.error_message = str(exc)
+            return False
+        return True
 
     def _general_adapter_codes(self) -> list[str]:
         if hasattr(self.carriers, "list_general_query_adapters"):
@@ -178,8 +210,8 @@ class MonitorService:
         self.db.add(snapshot)
         self.db.flush()
 
-        parsed = self._parse_result(snapshot, result)
-        return _QueryAttempt(snapshot=snapshot, parsed=parsed, usable=parsed is not None)
+        parsed = self._parse_result(waybill.waybill_no, snapshot, result)
+        return _QueryAttempt(snapshot=snapshot, parsed=parsed)
 
     def _record_adapter_not_found(
         self,
@@ -204,8 +236,15 @@ class MonitorService:
         self.db.flush()
         return _QueryAttempt(snapshot=snapshot)
 
-    def _parse_result(self, snapshot: WaybillQuerySnapshot, result: CarrierQueryResult) -> ParsedCarrierData | None:
-        if result.status not in {QueryStatus.SUCCESS, QueryStatus.PARTIAL_SUCCESS} or result.raw_response is None:
+    def _parse_result(
+        self, waybill_no: str, snapshot: WaybillQuerySnapshot, result: CarrierQueryResult
+    ) -> ParsedCarrierData | None:
+        if result.status not in {QueryStatus.SUCCESS, QueryStatus.PARTIAL_SUCCESS}:
+            return None
+        if not isinstance(result.raw_response, dict):
+            snapshot.query_status = QueryStatus.FAILED
+            snapshot.error_code = "invalid_raw_response"
+            snapshot.error_message = "查询响应缺少可解析的提单数据。"
             return None
         try:
             parser = parser_registry.get(result.adapter_code)
@@ -222,6 +261,12 @@ class MonitorService:
             snapshot.query_status = QueryStatus.FAILED
             snapshot.error_code = "empty_parsed_data"
             snapshot.error_message = "Official response did not contain usable parsed data."
+            return None
+        official_number = str(parsed.official_info.official_waybill_no or "") if parsed.official_info else ""
+        if validate_waybill_no(official_number) and normalize_waybill_no(official_number) != normalize_waybill_no(waybill_no):
+            snapshot.query_status = QueryStatus.FAILED
+            snapshot.error_code = "awb_mismatch"
+            snapshot.error_message = "查询结果的提单号与请求不一致。"
             return None
         return parsed
 
@@ -266,7 +311,8 @@ class MonitorService:
             )
             for index, segment in enumerate(parsed.flight_segments, start=1)
         ]
-        self.waybills.replace_segments(waybill.id, segments)
+        if segments:
+            self.waybills.replace_segments(waybill.id, segments)
 
         self.waybills.add_status_events(
             [

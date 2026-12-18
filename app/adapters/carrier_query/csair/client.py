@@ -223,11 +223,12 @@ def _enrich_bookings_with_active_flight(
         if entries is None:
             continue
 
-        match = _pick_matching_entry(entries, flight_no, from_station, to_station)
+        match = _pick_matching_entry(entries, flight_no, flight_date, from_station, to_station)
         if match is None:
             logger.info(
-                "active_flight_match no match for %s %s-%s",
+                "active_flight_match no match for %s on %s %s-%s",
                 flight_no,
+                flight_date,
                 from_station,
                 to_station,
             )
@@ -292,23 +293,21 @@ def _flight_carrier_code(value: str) -> str | None:
 def _pick_matching_entry(
     entries: list[dict[str, Any]],
     flight_no: str,
+    flight_date: date,
     from_station: str,
     to_station: str,
 ) -> dict[str, Any] | None:
-    """优先 leg + flight_no 双匹配；只有 flight_no 唯一时也直接用。"""
-    if not entries:
-        return None
+    """用航班号、起飞日期及已知起降机场识别订舱航段。"""
     target_flight = _normalize_flight_no(flight_no)
-    leg_target = f"{from_station}-{to_station}" if from_station and to_station else None
-
-    flight_matches = [e for e in entries if _normalize_flight_no(e.get("flightNo", "")) == target_flight]
-    if leg_target:
-        leg_matches = [e for e in flight_matches if (e.get("leg") or "").upper() == leg_target]
-        if leg_matches:
-            return leg_matches[0]
-    if len(flight_matches) == 1:
-        return flight_matches[0]
-    # 兜底：第一条结果（若整张表只有一条）
-    if len(entries) == 1:
-        return entries[0]
-    return None
+    matches = []
+    for entry in entries:
+        if _normalize_flight_no(entry.get("flightNo", "")) != target_flight:
+            continue
+        departure_time = entry.get("depPlanTime") or entry.get("depActualTime") or ""
+        if _parse_date(departure_time[:10]) != flight_date:
+            continue
+        origin, _, destination = (entry.get("leg") or "").upper().partition("-")
+        if (from_station and origin.strip() != from_station) or (to_station and destination.strip() != to_station):
+            continue
+        matches.append(entry)
+    return matches[0] if len(matches) == 1 else None

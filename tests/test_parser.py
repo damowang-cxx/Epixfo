@@ -1,5 +1,8 @@
+import pytest
+
 from app.models.enums import OfficialEventType
 from app.parsers.cz_parser import CZParser
+from app.parsers.status_normalizer import normalize_status
 
 
 def test_cz_parser_parses_template_sections() -> None:
@@ -55,3 +58,28 @@ def test_cz_parser_parses_template_sections() -> None:
     assert parsed.flight_segments[0].flight_no == "CZ3105"
     assert parsed.status_events[0].normalized_event_type == OfficialEventType.CARGO_LOADED
     assert parsed.assembly_events[0].uld_no == "PMC46859CZ"
+
+
+@pytest.mark.parametrize(
+    ("description", "event_type"),
+    [
+        ("货物已提取。", OfficialEventType.PICKED_UP),
+        ("货物已被收货人提取。", OfficialEventType.PICKED_UP),
+        ("已通知提取。", OfficialEventType.PICKUP_NOTIFIED),
+        ("货物可提取。", OfficialEventType.UNKNOWN),
+        ("部分货物已被提取。", OfficialEventType.UNKNOWN),
+    ],
+)
+def test_cz_distinguishes_delivery_from_pickup_notifications(description, event_type) -> None:
+    assert normalize_status(description) == event_type
+
+
+@pytest.mark.parametrize("status", ["done", "in_progress", "pending", "unknown"])
+def test_cz_parser_recognizes_only_a_completed_delivery_milestone(status) -> None:
+    parsed = CZParser().parse({"csair": {"milestones": {"delivered": {"status": status}}}})
+
+    assert bool(parsed.status_events) == (status == "done")
+    if parsed.status_events:
+        event = parsed.status_events[0]
+        assert event.normalized_event_type == OfficialEventType.PICKED_UP
+        assert event.event_time_local is None

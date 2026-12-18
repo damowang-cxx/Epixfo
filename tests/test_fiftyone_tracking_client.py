@@ -119,3 +119,22 @@ def test_query_unsupported_awb_returns_not_found_shape(tmp_path: Path) -> None:
 
     assert result["found"] is False
     assert result["orders"] == []
+
+
+@pytest.mark.parametrize("response_key", ["784-83633734", "784-83707805"])
+def test_query_does_not_use_tracking_for_another_waybill(tmp_path: Path, response_key: str) -> None:
+    verify = {"code": 200, "data": {"support": [{"track_number": "78483633734", "validate": "abc", "time": 123}]}}
+    tracking = {
+        response_key: {
+            "track_number": "784-83707805",
+            "return_data": {"awb_status": "Delivered", "track_info": []},
+        }
+    }
+    session = _Session([_Response(json.dumps(verify)), _Response(f"###{json.dumps(tracking)}###")])
+    client = FiftyOneTrackingAircargoClient(session=session, cache_dir=tmp_path)
+
+    result = client.query("784-83633734", use_cache=False)
+
+    assert result["found"] is False
+    assert result["orders"] == []
+    assert len(session.requests) == 2
