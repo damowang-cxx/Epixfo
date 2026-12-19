@@ -79,6 +79,11 @@ GENERAL_CARGO_MARKERS = ("\u666e\u8d27", "\u666e\u8ca8")
 DIMENSION_VOLUME_PATTERN = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:\*|x|X|×)\s*(\d+(?:\.\d+)?)\s*(?:\*|x|X|×)\s*(\d+(?:\.\d+)?)"
 )
+WAREHOUSE_TOTAL_FORMULA = re.compile(
+    r"=(?:SUM\(|SUBTOTAL\((?:9|109)[,;])([A-Z]{1,3})(\d+):\1(\d+)\)"
+)
+WAREHOUSE_RATIO_FORMULA = re.compile(r"=([A-Z]{1,3}\d+)/([A-Z]{1,3}\d+)")
+WAREHOUSE_DETAIL_FIELDS = ("outer_barcode", "warehouse_waybill_no", "goods_name", "quantity")
 
 
 @dataclass(frozen=True)
@@ -1989,6 +1994,7 @@ def parse_warehouse_xlsx(file_name: str, content: bytes) -> WarehouseFileParseRe
     skipped_count = 0
     normalized_headers = [_clean_text(value) or f"column_{idx + 1}" for idx, value in enumerate(header_values)]
     last_valid_box_no: str | None = None
+    formula_summary_rows: set[int] | None = None
 
     for row_number, row in enumerate(rows, start=header_row_number + 1):
         row_cells = list(row)
@@ -1997,12 +2003,10 @@ def parse_warehouse_xlsx(file_name: str, content: bytes) -> WarehouseFileParseRe
             skipped_count += 1
             continue
 
-        if is_warehouse_summary_row(
-            _optional_text(values, column_map["outer_barcode"]),
-            _optional_text(values, column_map["warehouse_waybill_no"]),
-            _optional_text(values, column_map["goods_name"]),
-            _optional_column_text(values, column_map, "quantity"),
-        ):
+        detail_values = [_optional_column_text(values, column_map, field) for field in WAREHOUSE_DETAIL_FIELDS]
+        if formula_summary_rows is None and not any(detail_values):
+            formula_summary_rows = _warehouse_formula_summary_rows(content, worksheet.title, header_row_number, column_map)
+        if is_warehouse_summary_row(*detail_values) or (formula_summary_rows and row_number in formula_summary_rows):
             skipped_count += 1
             last_valid_box_no = None
             continue
@@ -2095,6 +2099,45 @@ def parse_warehouse_xlsx(file_name: str, content: bytes) -> WarehouseFileParseRe
         errors=errors,
         barcode_cells=barcode_cells,
     )
+
+
+def _warehouse_formula_summary_rows(
+    content: bytes, sheet_name: str, header_row_number: int, column_map: dict[str, int]
+) -> set[int]:
+    # Cached values hide the formulas that distinguish an unlabeled footer from cargo rows.
+    workbook = load_workbook(BytesIO(content), read_only=True, data_only=False)
+    summary_rows: set[int] = set()
+    total_cells: set[str] = set()
+    detail_columns = {column_map[field] + 1 for field in WAREHOUSE_DETAIL_FIELDS if field in column_map}
+    try:
+        for row in workbook[sheet_name].iter_rows(min_row=header_row_number + 1):
+            cells = [cell for cell in row if _clean_text(cell.value)]
+            if not cells:
+                continue
+            if any(cell.column in detail_columns for cell in cells):
+                summary_rows.clear()
+                total_cells.clear()
+                continue
+            if any(cell.data_type != "f" or not isinstance(cell.value, str) for cell in cells):
+                continue
+
+            row_number = cells[0].row
+            row_totals: set[str] = set()
+            for cell in cells:
+                formula = "".join(cell.value.upper().replace("$", "").split())
+                total = WAREHOUSE_TOTAL_FORMULA.fullmatch(formula)
+                if total and total[1] == cell.column_letter and int(total[2]) <= int(total[3]) < row_number:
+                    row_totals.add(cell.coordinate)
+                    continue
+                ratio = WAREHOUSE_RATIO_FORMULA.fullmatch(formula)
+                if ratio is None or not total_cells.issuperset(ratio.groups()):
+                    break
+            else:
+                summary_rows.add(row_number)
+                total_cells.update(row_totals)
+    finally:
+        workbook.close()
+    return summary_rows
 
 
 def warehouse_upload_integrity_issues(

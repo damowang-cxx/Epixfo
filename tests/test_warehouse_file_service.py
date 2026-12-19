@@ -2,6 +2,7 @@ from io import BytesIO
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 from fastapi import HTTPException
@@ -191,6 +192,40 @@ def _invalid_xlsx_bytes() -> bytes:
     stream = BytesIO()
     workbook.save(stream)
     return stream.getvalue()
+
+
+def test_parse_skips_unlabeled_formula_footer_and_reports_missing_detail_weight() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["外箱条码", "提单号码", "品名", "数量", "重量", "重量", "收货体积信息", "收货重量/方"])
+    sheet.append(["DHL001", "WH-AWB-001", "Shoes", 1, 10, 10, "40*40*40", 0.064])
+    sheet.append([None, None, None, None, 2, 2])
+    sheet.append(["DHL002", "WH-AWB-002", "Bags", 1, None, 8, "40*40*40", 0.064])
+    sheet.append([])
+    sheet["F6"] = "=SUM(F1:F4)"
+    sheet["H6"] = "=SUM(H1:H4)"
+    sheet["G7"] = "=F6/H6"
+    original = BytesIO()
+    workbook.save(original)
+
+    # Simulate Excel's saved formula results, which openpyxl does not calculate.
+    cached = BytesIO()
+    with ZipFile(original) as source, ZipFile(cached, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                data = data.replace(b"<f>SUM(F1:F4)</f><v></v>", b"<f>SUM(F1:F4)</f><v>20</v>")
+                data = data.replace(b"<f>SUM(H1:H4)</f><v></v>", b"<f>SUM(H1:H4)</f><v>0.128</v>")
+                data = data.replace(b"<f>F6/H6</f><v></v>", b"<f>F6/H6</f><v>156.25</v>")
+                assert b"<v>156.25</v>" in data and b"<v>0.128</v>" in data
+            target.writestr(name, data)
+
+    result = parse_warehouse_xlsx("CHECK-IN.xlsx", cached.getvalue())
+
+    assert result.skipped_count == 3
+    assert [(error.row_number, error.message) for error in result.errors] == [(4, "重量不能为空")]
+    assert [(box.box_no, box.weight) for box in result.boxes] == [("DHL001", Decimal("12.000"))]
+    assert [item.source_row_number for item in result.boxes[0].items] == [2, 3]
 
 
 def test_upload_integrity_reports_missing_excel_barcode_rows() -> None:
